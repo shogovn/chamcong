@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#14265c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Chấm công Shogo</title>
+<style>
+:root{--navy:#14265c;--bg:#eef1f7;--card:#fff;--ink:#17203a;--line:#c6cde0;--ok:#146c43;--bad:#b3261e;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1430;--card:#172048;--ink:#eef1fb;--line:#3a477c;--ok:#6fd6a3;--bad:#ff9d95;color-scheme:dark}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+header{background:var(--navy);color:#fff;padding:calc(14px + env(safe-area-inset-top)) 16px 14px}
+header b{font-size:1.1rem}#clock{font-size:2.6rem;font-weight:700;font-variant-numeric:tabular-nums}
+main{max-width:460px;margin:auto;padding:16px 16px calc(24px + env(safe-area-inset-bottom));display:grid;gap:12px}
+input,button{width:100%;font:inherit;padding:14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+button{font-weight:600;cursor:pointer}button.main,button[aria-pressed=true]{background:var(--navy);color:#fff;border-color:#8a9bd8}
+button:disabled{opacity:.5}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+video,#shot{width:100%;aspect-ratio:3/4;object-fit:cover;background:#000;border-radius:8px}
+#msg{min-height:1.5em;font-weight:600;white-space:pre-line}.ok{color:var(--ok)}.bad{color:var(--bad)}
+form{display:grid;gap:12px}
+</style>
+<link rel="manifest" href="manifest.json">
+</head>
+<body>
+<header><b>Shogo Việt Nam</b><div id="clock">--:--:--</div><div id="who">Chấm công từ xa</div></header>
+<main>
+  <div id="msg" role="status"></div>
+  <form id="login">
+    <input id="ma" placeholder="Mã nhân viên" autocomplete="username" autocapitalize="characters" required>
+    <input id="pw" type="password" placeholder="Mật khẩu" autocomplete="current-password" required>
+    <button class="main">Đăng nhập</button>
+    <small>Không dùng tab ẩn danh. Hãy thêm trang ra màn hình chính trước, rồi mở từ biểu tượng đó để đăng nhập.</small>
+  </form>
+  <section id="work" hidden style="display:grid;gap:12px">
+    <div class="two"><button data-l="VAO" aria-pressed="false">Vào ca</button><button data-l="RA" aria-pressed="false">Ra ca</button></div>
+    <small id="loc"></small>
+    <video id="cam" playsinline muted autoplay></video>
+    <canvas id="shot" hidden></canvas>
+    <button id="send" class="main" disabled>Chụp và chấm công</button>
+    <button id="retry" hidden>Mở lại camera</button>
+    <button id="out">Đăng xuất</button>
+  </section>
+</main>
+<script>
+const API = 'https://script.google.com/macros/s/AKfycby_C11GqpTlQpfOXpcVynLGB6lxf4VEmZoGAyDt_5QWTrujRdeZrNIRtirq8gcQSOP5/exec';
+const $ = id => document.getElementById(id);
+const cookie = (k,v,age) => document.cookie = k+'='+encodeURIComponent(v)+';max-age='+age+';path='+location.pathname+';SameSite=Strict;Secure';
+const store = {
+  get(k){ let v=null; try{v=localStorage.getItem(k)}catch(e){}
+    if(!v){ const m=document.cookie.match('(?:^|; )'+k+'=([^;]*)'); if(m) v=decodeURIComponent(m[1]); }
+    return v; },
+  set(k,v){ cookie(k,v,34560000); try{localStorage.setItem(k,v)}catch(e){} return this.get(k)===v; },
+  del(k){ cookie(k,'',0); try{localStorage.removeItem(k)}catch(e){} }
+};
+const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), x=>x.toString(16).padStart(2,'0')).join('');
+let deviceId = store.get('cc_device');
+if(!deviceId){ deviceId = uid(); store.set('cc_device', deviceId); }
+let session = null, offset = null, stream = null, loai = null, busy = false, pending = null;
+try{ session = JSON.parse(store.get('cc_session')) }catch(e){}
+
+const say = (t, c='') => { $('msg').textContent = t; $('msg').className = c; };
+const fmt = d => d.toLocaleString('vi-VN', {timeZone:'Asia/Ho_Chi_Minh', hour12:false});
+setInterval(()=>{ if(offset!==null) $('clock').textContent = new Date(Date.now()+offset).toLocaleTimeString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',hour12:false}); }, 500);
+
+async function api(action, data={}){
+  const ctl = new AbortController(), t = setTimeout(()=>ctl.abort(), 45000);
+  let r;
+  try{
+    const res = await fetch(API, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, signal:ctl.signal,
+      body:JSON.stringify({action, deviceId, maNV:session&&session.maNV, token:session&&session.token, ...data})});
+    r = await res.json();
+  }catch(e){ throw {code:'NET', msg:'Không kết nối được máy chủ. Kiểm tra mạng rồi bấm lại.'}; }
+  finally{ clearTimeout(t); }
+  if(!r.ok) throw r;
+  return r;
+}
+function handle(e){
+  if(['AUTH','LOCKED'].includes(e.code)) endSession();
+  say(e.msg || 'Có lỗi, hãy thử lại.', 'bad');
+}
+function endSession(){
+  session = null; store.del('cc_session'); stopCam(); stopGps();
+  $('work').hidden = true; $('login').hidden = false; $('who').textContent = 'Chấm công từ xa';
+}
+async function openWork(){
+  $('login').hidden = true; $('work').hidden = false;
+  $('who').textContent = session.maNV + ', ' + session.hoTen;
+  startGps();
+  await startCam();
+}
+function stopCam(){ if(stream) stream.getTracks().forEach(t=>t.stop()); stream = null; ready(); }
+function ready(){ $('send').disabled = !(stream && loai && offset!==null && !busy); }
+async function startCam(){
+  stopCam(); $('retry').hidden = true; $('shot').hidden = true; $('cam').hidden = false;
+  try{
+    stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'user', width:{ideal:960}}, audio:false});
+    $('cam').srcObject = stream; await $('cam').play();
+  }catch(e){
+    stream = null; $('retry').hidden = false;
+    const why = {NotAllowedError:'Camera đang bị chặn. Cho phép Camera trong cài đặt trình duyệt và hệ điều hành.',
+      NotFoundError:'Máy này không có camera. Hãy dùng điện thoại.',
+      NotReadableError:'Camera đang bị ứng dụng khác dùng (Zalo, Zoom, Teams…). Đóng ứng dụng đó rồi mở lại.'};
+    say((why[e.name] || 'Không mở được camera. Hãy mở bằng Chrome hoặc Safari.') + ' (Mã lỗi: ' + e.name + ')', 'bad');
+  }
+  ready();
+}
+let fix = null, watch = null;
+const fresh = () => fix && Date.now()-fix.at < 30000;
+function startGps(){
+  if(watch!==null || !navigator.geolocation) return;
+  $('loc').textContent = 'Đang dò vị trí…';
+  watch = navigator.geolocation.watchPosition(p=>{
+    const c = p.coords;
+    if(!fresh() || c.accuracy <= fix.accuracy)
+      fix = {latitude:c.latitude, longitude:c.longitude, accuracy:c.accuracy, at:Date.now()};
+    else if(c.accuracy < 50) fix = {latitude:c.latitude, longitude:c.longitude, accuracy:c.accuracy, at:Date.now()};
+    $('loc').textContent = 'Vị trí: '+fix.latitude.toFixed(6)+', '+fix.longitude.toFixed(6)+' (sai số khoảng '+Math.round(fix.accuracy)+' m)';
+  }, e=>{ $('loc').textContent = e.code===1 ? 'Vị trí đang bị chặn. Hãy cho phép quyền Vị trí.' : 'Chưa lấy được vị trí. Bật GPS và ra chỗ thoáng.'; },
+  {enableHighAccuracy:true, timeout:20000, maximumAge:0});
+}
+function stopGps(){ if(watch!==null) navigator.geolocation.clearWatch(watch); watch = null; fix = null; }
+async function locate(){
+  startGps();
+  for(let i=0; i<30 && !(fresh() && fix.accuracy<=50); i++) await new Promise(r=>setTimeout(r,500));
+  return fresh() ? fix : null;
+}
+function capture(gps){
+  const v = $('cam'), c = $('shot');
+  if(!v.videoWidth) throw {msg:'Camera chưa sẵn sàng, thử lại.'};
+  const w = Math.min(720, v.videoWidth), h = Math.round(v.videoHeight*w/v.videoWidth);
+  c.width = w; c.height = h;
+  const g = c.getContext('2d'); g.drawImage(v,0,0,w,h);
+  const lines = [session.maNV+' - '+(loai==='VAO'?'Vào ca':'Ra ca'), fmt(new Date(Date.now()+offset)),
+    gps ? gps.latitude.toFixed(6)+', '+gps.longitude.toFixed(6)+' ±'+Math.round(gps.accuracy)+'m' : 'Không có GPS'];
+  const s = Math.round(w/24);
+  g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(0, h-s*4.3, w, s*4.3);
+  g.fillStyle = '#fff'; g.font = s+'px sans-serif';
+  lines.forEach((t,i)=>g.fillText(t, s/2, h-s*3+i*s*1.3, w-s));
+  return c.toDataURL('image/jpeg', .7).split(',')[1];
+}
+
+$('login').onsubmit = async e => {
+  e.preventDefault(); const b = e.submitter; b.disabled = true; say('Đang đăng nhập…');
+  try{
+    const r = await api('login', {maNV:$('ma').value, pass:$('pw').value});
+    session = {maNV:r.maNV, hoTen:r.hoTen, token:r.token}; offset = r.serverNow - Date.now();
+    $('pw').value = '';
+    if(navigator.storage && navigator.storage.persist) navigator.storage.persist();
+    const saved = store.set('cc_session', JSON.stringify(session));
+    say(saved ? '' : 'Trình duyệt không lưu được phiên. Hãy thoát chế độ ẩn danh.', saved?'':'bad');
+    await openWork();
+  }catch(err){ handle(err); }
+  b.disabled = false;
+};
+document.querySelectorAll('[data-l]').forEach(b=>b.onclick=async()=>{
+  loai = b.dataset.l; pending = null;
+  document.querySelectorAll('[data-l]').forEach(x=>x.setAttribute('aria-pressed', x===b));
+  say(''); if(!stream || !$('shot').hidden) await startCam(); ready();
+});
+$('send').onclick = async () => {
+  busy = true; ready();
+  try{
+    if(!pending){
+      say('Đang lấy vị trí…');
+      const gps = await locate();
+      const image = capture(gps);
+      pending = {loai, image, requestId:uid(), lat:gps?gps.latitude:null, lng:gps?gps.longitude:null};
+      $('shot').hidden = false; $('cam').hidden = true; stopCam();
+    }
+    say('Đang gửi…');
+    const r = await api('punch', pending);
+    pending = null;
+    const st = {HOP_LE:'Trong bán kính', NGOAI_BAN_KINH:'NGOÀI bán kính', NO_GPS:'Không có GPS', CO_GPS:'Đã ghi vị trí'}[r.status];
+    say('Đã ghi '+(r.loai==='VAO'?'vào ca':'ra ca')+' lúc '+r.time+'\n'+st+(r.distance!==''?' (cách '+r.distance+' m)':''), ['HOP_LE','CO_GPS'].includes(r.status)?'ok':'bad');
+    loai = null; document.querySelectorAll('[data-l]').forEach(x=>x.setAttribute('aria-pressed', false));
+  }catch(err){
+    handle(err);
+    if(err.code==='NET' || err.code==='BUSY' || err.code==='SERVER'){ // giữ nguyên ảnh, cho gửi lại
+      busy = false; $('send').disabled = false; return;
+    }
+    pending = null;
+  }
+  busy = false; ready();
+};
+$('retry').onclick = () => { say(''); startCam(); };
+$('out').onclick = async () => { if(!confirm('Đăng xuất? Lần sau phải nhập lại mã và mật khẩu.')) return; try{ await api('logout') }catch(e){} endSession(); say('Đã đăng xuất.'); };
+document.addEventListener('visibilitychange', ()=>{ if(!session || busy || pending) return; if(document.hidden){ stopCam(); stopGps(); } else { startGps(); startCam(); } });
+
+(async()=>{
+  if(!session) return;
+  say('Đang kiểm tra phiên…');
+  try{
+    const r = await api('me'); offset = r.serverNow - Date.now(); session.hoTen = r.hoTen; say('');
+    await openWork();
+  }catch(e){
+    handle(e);
+    if(session) say(e.msg+' Tải lại trang để thử lại.', 'bad');
+  }
+})();
+</script>
+</body>
+</html>
