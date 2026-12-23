@@ -36,6 +36,7 @@ form{display:grid;gap:12px}
   </form>
   <section id="work" hidden style="display:grid;gap:12px">
     <div class="two"><button data-l="VAO" aria-pressed="false">Vào ca</button><button data-l="RA" aria-pressed="false">Ra ca</button></div>
+    <small id="loc"></small>
     <video id="cam" playsinline muted autoplay></video>
     <canvas id="shot" hidden></canvas>
     <button id="send" class="main" disabled>Chụp và chấm công</button>
@@ -46,10 +47,13 @@ form{display:grid;gap:12px}
 <script>
 const API = 'https://script.google.com/macros/s/AKfycby_C11GqpTlQpfOXpcVynLGB6lxf4VEmZoGAyDt_5QWTrujRdeZrNIRtirq8gcQSOP5/exec';
 const $ = id => document.getElementById(id);
+const cookie = (k,v,age) => document.cookie = k+'='+encodeURIComponent(v)+';max-age='+age+';path='+location.pathname+';SameSite=Strict;Secure';
 const store = {
-  get(k){ try{return localStorage.getItem(k)}catch(e){return null} },
-  set(k,v){ try{localStorage.setItem(k,v);return true}catch(e){return false} },
-  del(k){ try{localStorage.removeItem(k)}catch(e){} }
+  get(k){ let v=null; try{v=localStorage.getItem(k)}catch(e){}
+    if(!v){ const m=document.cookie.match('(?:^|; )'+k+'=([^;]*)'); if(m) v=decodeURIComponent(m[1]); }
+    return v; },
+  set(k,v){ cookie(k,v,34560000); try{localStorage.setItem(k,v)}catch(e){} return this.get(k)===v; },
+  del(k){ cookie(k,'',0); try{localStorage.removeItem(k)}catch(e){} }
 };
 const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), x=>x.toString(16).padStart(2,'0')).join('');
 let deviceId = store.get('cc_device');
@@ -78,12 +82,13 @@ function handle(e){
   say(e.msg || 'Có lỗi, hãy thử lại.', 'bad');
 }
 function endSession(){
-  session = null; store.del('cc_session'); stopCam();
+  session = null; store.del('cc_session'); stopCam(); stopGps();
   $('work').hidden = true; $('login').hidden = false; $('who').textContent = 'Chấm công từ xa';
 }
 async function openWork(){
   $('login').hidden = true; $('work').hidden = false;
   $('who').textContent = session.maNV + ', ' + session.hoTen;
+  startGps();
   await startCam();
 }
 function stopCam(){ if(stream) stream.getTracks().forEach(t=>t.stop()); stream = null; ready(); }
@@ -95,27 +100,49 @@ async function startCam(){
     $('cam').srcObject = stream; await $('cam').play();
   }catch(e){
     stream = null; $('retry').hidden = false;
-    say(e && e.name==='NotAllowedError' ? 'Bạn đã chặn camera. Vào cài đặt trình duyệt, cho phép Camera rồi mở lại.'
-      : 'Không mở được camera. Đóng ứng dụng khác đang dùng camera và mở bằng Chrome hoặc Safari.', 'bad');
+    const why = {NotAllowedError:'Camera đang bị chặn. Cho phép Camera trong cài đặt trình duyệt và hệ điều hành.',
+      NotFoundError:'Máy này không có camera. Hãy dùng điện thoại.',
+      NotReadableError:'Camera đang bị ứng dụng khác dùng (Zalo, Zoom, Teams…). Đóng ứng dụng đó rồi mở lại.'};
+    say((why[e.name] || 'Không mở được camera. Hãy mở bằng Chrome hoặc Safari.') + ' (Mã lỗi: ' + e.name + ')', 'bad');
   }
   ready();
 }
-const locate = () => new Promise(res=>{
-  if(!navigator.geolocation) return res(null);
-  navigator.geolocation.getCurrentPosition(p=>res(p.coords), ()=>res(null), {enableHighAccuracy:true, timeout:15000, maximumAge:0});
-});
-function capture(gps){
+let fix = null, watch = null;
+const fresh = () => fix && Date.now()-fix.at < 30000;
+function startGps(){
+  if(watch!==null || !navigator.geolocation) return;
+  $('loc').textContent = 'Đang dò vị trí…';
+  watch = navigator.geolocation.watchPosition(p=>{
+    const c = p.coords;
+    if(!fresh() || c.accuracy <= fix.accuracy)
+      fix = {latitude:c.latitude, longitude:c.longitude, accuracy:c.accuracy, at:Date.now()};
+    else if(c.accuracy < 50) fix = {latitude:c.latitude, longitude:c.longitude, accuracy:c.accuracy, at:Date.now()};
+    $('loc').textContent = 'Vị trí: '+fix.latitude.toFixed(6)+', '+fix.longitude.toFixed(6)+' (sai số khoảng '+Math.round(fix.accuracy)+' m)';
+  }, e=>{ $('loc').textContent = e.code===1 ? 'Vị trí đang bị chặn. Hãy cho phép quyền Vị trí.' : 'Chưa lấy được vị trí. Bật GPS và ra chỗ thoáng.'; },
+  {enableHighAccuracy:true, timeout:20000, maximumAge:0});
+}
+function stopGps(){ if(watch!==null) navigator.geolocation.clearWatch(watch); watch = null; fix = null; }
+async function locate(){
+  startGps();
+  for(let i=0; i<30 && !(fresh() && fix.accuracy<=50); i++) await new Promise(r=>setTimeout(r,500));
+  return fresh() ? fix : null;
+}
+function capture(gps, addr){
   const v = $('cam'), c = $('shot');
   if(!v.videoWidth) throw {msg:'Camera chưa sẵn sàng, thử lại.'};
   const w = Math.min(720, v.videoWidth), h = Math.round(v.videoHeight*w/v.videoWidth);
   c.width = w; c.height = h;
   const g = c.getContext('2d'); g.drawImage(v,0,0,w,h);
   const lines = [session.maNV+' - '+(loai==='VAO'?'Vào ca':'Ra ca'), fmt(new Date(Date.now()+offset)),
-    gps ? gps.latitude.toFixed(6)+', '+gps.longitude.toFixed(6) : 'Không có GPS'];
-  const s = Math.round(w/24);
-  g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(0, h-s*4.3, w, s*4.3);
+    gps ? gps.latitude.toFixed(6)+', '+gps.longitude.toFixed(6)+' ±'+Math.round(gps.accuracy)+'m' : 'Không có GPS'];
+  const s = Math.round(w/28);
+  g.font = s+'px sans-serif';
+  if(addr){ let row=''; for(const word of addr.split(' ')){
+      if(row && g.measureText(row+' '+word).width > w-s){ lines.push(row); row=word; } else row = row ? row+' '+word : word; }
+    lines.push(row); }
+  g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(0, h-s*(lines.length*1.3+.6), w, s*(lines.length*1.3+.6));
   g.fillStyle = '#fff'; g.font = s+'px sans-serif';
-  lines.forEach((t,i)=>g.fillText(t, s/2, h-s*3+i*s*1.3, w-s));
+  lines.forEach((t,i)=>g.fillText(t, s/2, h-s*(lines.length-i)*1.3+s*.7, w-s));
   return c.toDataURL('image/jpeg', .7).split(',')[1];
 }
 
@@ -143,15 +170,18 @@ $('send').onclick = async () => {
     if(!pending){
       say('Đang lấy vị trí…');
       const gps = await locate();
-      const image = capture(gps);
-      pending = {loai, image, requestId:uid(), lat:gps?gps.latitude:null, lng:gps?gps.longitude:null};
+      let addr = '';
+      if(gps){ say('Đang tìm địa chỉ…');
+        try{ addr = (await api('geo', {lat:gps.latitude, lng:gps.longitude})).address; }catch(e){ if(e.code==='AUTH'||e.code==='LOCKED') throw e; } }
+      const image = capture(gps, addr);
+      pending = {loai, image, requestId:uid(), lat:gps?gps.latitude:null, lng:gps?gps.longitude:null, acc:gps?gps.accuracy:null};
       $('shot').hidden = false; $('cam').hidden = true; stopCam();
     }
     say('Đang gửi…');
     const r = await api('punch', pending);
     pending = null;
-    const st = {HOP_LE:'Trong bán kính', NGOAI_BAN_KINH:'NGOÀI bán kính', NO_GPS:'Không có GPS'}[r.status];
-    say('Đã ghi '+(r.loai==='VAO'?'vào ca':'ra ca')+' lúc '+r.time+'\n'+st+(r.distance!==''?' (cách '+r.distance+' m)':''), r.status==='HOP_LE'?'ok':'bad');
+    const st = {HOP_LE:'Trong bán kính', NGOAI_BAN_KINH:'NGOÀI bán kính', NO_GPS:'Không có GPS', CO_GPS:'Đã ghi vị trí'}[r.status];
+    say('Đã ghi '+(r.loai==='VAO'?'vào ca':'ra ca')+' lúc '+r.time+'\n'+st+(r.distance!==''?' (cách '+r.distance+' m)':'')+(r.address?'\n'+r.address:''), ['HOP_LE','CO_GPS'].includes(r.status)?'ok':'bad');
     loai = null; document.querySelectorAll('[data-l]').forEach(x=>x.setAttribute('aria-pressed', false));
   }catch(err){
     handle(err);
@@ -164,7 +194,7 @@ $('send').onclick = async () => {
 };
 $('retry').onclick = () => { say(''); startCam(); };
 $('out').onclick = async () => { if(!confirm('Đăng xuất? Lần sau phải nhập lại mã và mật khẩu.')) return; try{ await api('logout') }catch(e){} endSession(); say('Đã đăng xuất.'); };
-document.addEventListener('visibilitychange', ()=>{ if(!session || busy || pending) return; document.hidden ? stopCam() : startCam(); });
+document.addEventListener('visibilitychange', ()=>{ if(!session || busy || pending) return; if(document.hidden){ stopCam(); stopGps(); } else { startGps(); startCam(); } });
 
 (async()=>{
   if(!session) return;
