@@ -25,7 +25,7 @@ form{display:grid;gap:12px}
 <link rel="manifest" href="manifest.json">
 </head>
 <body>
-<header><b>Shogo Việt Nam</b> <small>· bản 5</small><div id="clock">--:--:--</div><div id="who">Chấm công từ xa</div></header>
+<header><b>Shogo Việt Nam</b> <small>· bản 6</small><div id="clock">--:--:--</div><div id="who">Chấm công từ xa</div></header>
 <main>
   <div id="msg" role="status"></div>
   <form id="login">
@@ -126,23 +126,29 @@ function startGps(){
 }
 function stopGps(){ if(watch!==null) navigator.geolocation.clearWatch(watch); watch = null; fix = null; asked = null; $('addr').textContent = ''; }
 let asked = null;
-// Tra địa chỉ: máy chủ (Google) trước, không được thì dùng OpenStreetMap
-async function lookup(lat, lng){
-  try{ const a = (await api('geo', {lat, lng})).address; if(a) return a; }
-  catch(e){ if(e.code==='AUTH'||e.code==='LOCKED') throw e; }
+// Tra địa chỉ: địa danh tự đặt > OpenStreetMap (theo ranh giới) > Google (dự phòng)
+const MAX_SAI_SO = 100; // mét; GPS kém hơn mức này thì không tra địa chỉ, không cho chấm
+async function osm(lat, lng){
   try{
-    const r = await fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&accept-language=vi&lat='+lat+'&lon='+lng, {signal:AbortSignal.timeout(8000)});
+    const r = await fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=vi&lat='+lat+'&lon='+lng, {signal:AbortSignal.timeout(8000)});
     return (await r.json()).display_name || '';
   }catch(e){ return ''; }
 }
+async function lookup(lat, lng){
+  const may = api('geo', {lat, lng}).catch(e=>{ if(e.code==='AUTH'||e.code==='LOCKED') throw e; return {}; });
+  const [g, o] = await Promise.all([may, osm(lat, lng)]);
+  return g.rieng || o || g.address || '';
+}
 async function showAddress(){
   if(!session || !fix) return;
+  if(fix.accuracy > MAX_SAI_SO){ asked = null; $('addr').textContent = 'GPS chưa chính xác, đang dò thêm…'; return; }
   const far = !asked || Math.abs(fix.latitude-asked.lat)+Math.abs(fix.longitude-asked.lng) > 0.0004;
   if(!far && Date.now()-asked.at < 60000) return;
   if(asked && Date.now()-asked.at < 8000) return;
   asked = {lat:fix.latitude, lng:fix.longitude, at:Date.now()};
   $('addr').textContent = 'Đang tìm địa chỉ…';
-  try{ $('addr').textContent = (await lookup(asked.lat, asked.lng)) || 'Chưa lấy được địa chỉ, kiểm tra mạng.'; }
+  const q = asked;
+  try{ const a = await lookup(q.lat, q.lng); if(asked === q) $('addr').textContent = a || 'Chưa lấy được địa chỉ, kiểm tra mạng.'; }
   catch(e){ handle(e); }
 }
 async function locate(){
@@ -193,6 +199,7 @@ $('send').onclick = async () => {
     if(!pending){
       say('Đang lấy vị trí…');
       const gps = await locate();
+      if(gps && gps.accuracy > MAX_SAI_SO) throw {msg:'GPS đang sai số khoảng '+Math.round(gps.accuracy)+' m nên chưa chấm công. Bật "Vị trí chính xác", bật Wi-Fi, ra chỗ thoáng rồi bấm lại.'};
       let addr = '';
       if(gps){ say('Đang tìm địa chỉ…');
         addr = await lookup(gps.latitude, gps.longitude); }
