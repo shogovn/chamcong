@@ -37,6 +37,7 @@ form{display:grid;gap:12px}
   <section id="work" hidden style="display:grid;gap:12px">
     <div class="two"><button data-l="VAO" aria-pressed="false">Vào ca</button><button data-l="RA" aria-pressed="false">Ra ca</button></div>
     <small id="loc"></small>
+    <b id="addr"></b>
     <video id="cam" playsinline muted autoplay></video>
     <canvas id="shot" hidden></canvas>
     <button id="send" class="main" disabled>Chụp và chấm công</button>
@@ -118,10 +119,26 @@ function startGps(){
       fix = {latitude:c.latitude, longitude:c.longitude, accuracy:c.accuracy, at:Date.now()};
     else if(c.accuracy < 50) fix = {latitude:c.latitude, longitude:c.longitude, accuracy:c.accuracy, at:Date.now()};
     $('loc').textContent = 'Vị trí: '+fix.latitude.toFixed(6)+', '+fix.longitude.toFixed(6)+' (sai số khoảng '+Math.round(fix.accuracy)+' m)';
+    showAddress();
   }, e=>{ $('loc').textContent = e.code===1 ? 'Vị trí đang bị chặn. Hãy cho phép quyền Vị trí.' : 'Chưa lấy được vị trí. Bật GPS và ra chỗ thoáng.'; },
   {enableHighAccuracy:true, timeout:20000, maximumAge:0});
 }
-function stopGps(){ if(watch!==null) navigator.geolocation.clearWatch(watch); watch = null; fix = null; }
+function stopGps(){ if(watch!==null) navigator.geolocation.clearWatch(watch); watch = null; fix = null; asked = null; $('addr').textContent = ''; }
+let asked = null;
+async function showAddress(){
+  if(!session || !fix) return;
+  const far = !asked || Math.abs(fix.latitude-asked.lat)+Math.abs(fix.longitude-asked.lng) > 0.0004;
+  if(!far && Date.now()-asked.at < 60000) return;
+  if(asked && Date.now()-asked.at < 8000) return;
+  asked = {lat:fix.latitude, lng:fix.longitude, at:Date.now()};
+  $('addr').textContent = 'Đang tìm địa chỉ…';
+  try{
+    const r = await api('geo', {lat:asked.lat, lng:asked.lng});
+    $('addr').textContent = r.address || 'Máy chủ chưa lấy được địa chỉ (chạy hàm testDiaChi trong Apps Script).';
+  }catch(e){
+    $('addr').textContent = e.code==='BAD_REQUEST' ? 'Máy chủ đang chạy bản cũ. Hãy triển khai phiên bản mới của Code.gs.' : 'Không lấy được địa chỉ: '+e.msg;
+  }
+}
 async function locate(){
   startGps();
   for(let i=0; i<30 && !(fresh() && fix.accuracy<=50); i++) await new Promise(r=>setTimeout(r,500));
