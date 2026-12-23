@@ -25,7 +25,7 @@ form{display:grid;gap:12px}
 <link rel="manifest" href="manifest.json">
 </head>
 <body>
-<header><b>Shogo Việt Nam</b><div id="clock">--:--:--</div><div id="who">Chấm công từ xa</div></header>
+<header><b>Shogo Việt Nam</b> <small>· bản 5</small><div id="clock">--:--:--</div><div id="who">Chấm công từ xa</div></header>
 <main>
   <div id="msg" role="status"></div>
   <form id="login">
@@ -41,6 +41,7 @@ form{display:grid;gap:12px}
     <video id="cam" playsinline muted autoplay></video>
     <canvas id="shot" hidden></canvas>
     <button id="send" class="main" disabled>Chụp và chấm công</button>
+    <small>Dữ liệu địa chỉ dự phòng © OpenStreetMap</small>
     <button id="retry" hidden>Mở lại camera</button>
     <button id="out">Đăng xuất</button>
   </section>
@@ -125,6 +126,15 @@ function startGps(){
 }
 function stopGps(){ if(watch!==null) navigator.geolocation.clearWatch(watch); watch = null; fix = null; asked = null; $('addr').textContent = ''; }
 let asked = null;
+// Tra địa chỉ: máy chủ (Google) trước, không được thì dùng OpenStreetMap
+async function lookup(lat, lng){
+  try{ const a = (await api('geo', {lat, lng})).address; if(a) return a; }
+  catch(e){ if(e.code==='AUTH'||e.code==='LOCKED') throw e; }
+  try{
+    const r = await fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&accept-language=vi&lat='+lat+'&lon='+lng, {signal:AbortSignal.timeout(8000)});
+    return (await r.json()).display_name || '';
+  }catch(e){ return ''; }
+}
 async function showAddress(){
   if(!session || !fix) return;
   const far = !asked || Math.abs(fix.latitude-asked.lat)+Math.abs(fix.longitude-asked.lng) > 0.0004;
@@ -132,12 +142,8 @@ async function showAddress(){
   if(asked && Date.now()-asked.at < 8000) return;
   asked = {lat:fix.latitude, lng:fix.longitude, at:Date.now()};
   $('addr').textContent = 'Đang tìm địa chỉ…';
-  try{
-    const r = await api('geo', {lat:asked.lat, lng:asked.lng});
-    $('addr').textContent = r.address || 'Máy chủ chưa lấy được địa chỉ (chạy hàm testDiaChi trong Apps Script).';
-  }catch(e){
-    $('addr').textContent = e.code==='BAD_REQUEST' ? 'Máy chủ đang chạy bản cũ. Hãy triển khai phiên bản mới của Code.gs.' : 'Không lấy được địa chỉ: '+e.msg;
-  }
+  try{ $('addr').textContent = (await lookup(asked.lat, asked.lng)) || 'Chưa lấy được địa chỉ, kiểm tra mạng.'; }
+  catch(e){ handle(e); }
 }
 async function locate(){
   startGps();
@@ -189,13 +195,14 @@ $('send').onclick = async () => {
       const gps = await locate();
       let addr = '';
       if(gps){ say('Đang tìm địa chỉ…');
-        try{ addr = (await api('geo', {lat:gps.latitude, lng:gps.longitude})).address; }catch(e){ if(e.code==='AUTH'||e.code==='LOCKED') throw e; } }
+        addr = await lookup(gps.latitude, gps.longitude); }
       const image = capture(gps, addr);
-      pending = {loai, image, requestId:uid(), lat:gps?gps.latitude:null, lng:gps?gps.longitude:null, acc:gps?gps.accuracy:null};
+      pending = {loai, image, requestId:uid(), lat:gps?gps.latitude:null, lng:gps?gps.longitude:null, acc:gps?gps.accuracy:null, addr};
       $('shot').hidden = false; $('cam').hidden = true; stopCam();
     }
     say('Đang gửi…');
     const r = await api('punch', pending);
+    r.address = r.address || pending.addr;
     pending = null;
     const st = {HOP_LE:'Trong bán kính', NGOAI_BAN_KINH:'NGOÀI bán kính', NO_GPS:'Không có GPS', CO_GPS:'Đã ghi vị trí'}[r.status];
     say('Đã ghi '+(r.loai==='VAO'?'vào ca':'ra ca')+' lúc '+r.time+'\n'+st+(r.distance!==''?' (cách '+r.distance+' m)':'')+(r.address?'\n'+r.address:''), ['HOP_LE','CO_GPS'].includes(r.status)?'ok':'bad');
