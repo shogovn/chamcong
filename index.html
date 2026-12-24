@@ -25,7 +25,7 @@ form{display:grid;gap:12px}
 <link rel="manifest" href="manifest.json">
 </head>
 <body>
-<header><b>Shogo Việt Nam</b> <small>· bản 6</small><div id="clock">--:--:--</div><div id="who">Chấm công từ xa</div></header>
+<header><b>Shogo Việt Nam</b> <small>· bản 7</small><div id="clock">--:--:--</div><div id="who">Chấm công từ xa</div></header>
 <main>
   <div id="msg" role="status"></div>
   <form id="login">
@@ -38,10 +38,11 @@ form{display:grid;gap:12px}
     <div class="two"><button data-l="VAO" aria-pressed="false">Vào ca</button><button data-l="RA" aria-pressed="false">Ra ca</button></div>
     <small id="loc"></small>
     <b id="addr"></b>
+    <a id="map" target="_blank" rel="noopener" style="color:inherit" hidden>Kiểm tra điểm này trên Google Maps</a>
     <video id="cam" playsinline muted autoplay></video>
     <canvas id="shot" hidden></canvas>
     <button id="send" class="main" disabled>Chụp và chấm công</button>
-    <small>Dữ liệu địa chỉ dự phòng © OpenStreetMap</small>
+    <small>Tên đường © OpenStreetMap</small>
     <button id="retry" hidden>Mở lại camera</button>
     <button id="out">Đăng xuất</button>
   </section>
@@ -120,25 +121,49 @@ function startGps(){
       fix = {latitude:c.latitude, longitude:c.longitude, accuracy:c.accuracy, at:Date.now()};
     else if(c.accuracy < 50) fix = {latitude:c.latitude, longitude:c.longitude, accuracy:c.accuracy, at:Date.now()};
     $('loc').textContent = 'Vị trí: '+fix.latitude.toFixed(6)+', '+fix.longitude.toFixed(6)+' (sai số khoảng '+Math.round(fix.accuracy)+' m)';
+    $('map').href = 'https://maps.google.com/?q='+fix.latitude+','+fix.longitude; $('map').hidden = false;
     showAddress();
   }, e=>{ $('loc').textContent = e.code===1 ? 'Vị trí đang bị chặn. Hãy cho phép quyền Vị trí.' : 'Chưa lấy được vị trí. Bật GPS và ra chỗ thoáng.'; },
   {enableHighAccuracy:true, timeout:20000, maximumAge:0});
 }
-function stopGps(){ if(watch!==null) navigator.geolocation.clearWatch(watch); watch = null; fix = null; asked = null; $('addr').textContent = ''; }
+function stopGps(){ if(watch!==null) navigator.geolocation.clearWatch(watch); watch = null; fix = null; asked = null; $('addr').textContent = ''; $('map').hidden = true; }
 let asked = null;
-// Tra địa chỉ: địa danh tự đặt > OpenStreetMap (theo ranh giới) > Google (dự phòng)
+// Xã/phường: dò tọa độ trong ranh giới hành chính (thư mục dia/). Tên đường: OpenStreetMap.
 const MAX_SAI_SO = 100; // mét; GPS kém hơn mức này thì không tra địa chỉ, không cho chấm
-async function osm(lat, lng){
+const files = {};
+const load = n => files[n] || (files[n] = fetch('dia/'+n+'.json').then(r=>{ if(!r.ok) throw new Error(r.status); return r.json(); }).catch(e=>{ delete files[n]; throw e; }));
+const inBox = (b,x,y) => x>=b[0] && x<=b[2] && y>=b[1] && y<=b[3];
+function inRing(r,x,y){
+  let c = false;
+  for(let i=0, j=r.length-1; i<r.length; j=i++){
+    const [a,b] = r[i], [d,e] = r[j];
+    if((b>y)!==(e>y) && x < (d-a)*(y-b)/(e-b)+a) c = !c;
+  }
+  return c;
+}
+async function ward(lat, lng){
+  for(const t of await load('tinh')){
+    if(!inBox(t.b,lng,lat)) continue;
+    for(const w of await load(t.c))
+      if(inBox(w.b,lng,lat) && w.p.some(p=>inRing(p[0],lng,lat) && !p.slice(1).some(h=>inRing(h,lng,lat)))) return w.n+', '+t.n;
+  }
+  return '';
+}
+async function road(lat, lng){
   try{
-    const r = await fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=vi&lat='+lat+'&lon='+lng, {signal:AbortSignal.timeout(8000)});
-    return (await r.json()).display_name || '';
+    const r = await fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&accept-language=vi&lat='+lat+'&lon='+lng, {signal:AbortSignal.timeout(5000)});
+    return (await r.json()).address.road || '';
   }catch(e){ return ''; }
 }
 async function lookup(lat, lng){
   const may = api('geo', {lat, lng}).catch(e=>{ if(e.code==='AUTH'||e.code==='LOCKED') throw e; return {}; });
-  const [g, o] = await Promise.all([may, osm(lat, lng)]);
-  return g.rieng || o || g.address || '';
+  const [g, area, street] = await Promise.all([may, ward(lat, lng).catch(()=>''), road(lat, lng)]);
+  if(g.rieng) return g.rieng;
+  if(area) return street ? street+', '+area : area;
+  return 'Chưa xác định được xã/phường'; // không đoán tên, tọa độ vẫn được ghi
 }
+const metres = (a,b) => 111320*Math.hypot(a.latitude-b.latitude, (a.longitude-b.longitude)*Math.cos(a.latitude*Math.PI/180));
+const readOnce = () => new Promise(res=>navigator.geolocation.getCurrentPosition(p=>res(p.coords), ()=>res(null), {enableHighAccuracy:true, maximumAge:0, timeout:10000}));
 async function showAddress(){
   if(!session || !fix) return;
   if(fix.accuracy > MAX_SAI_SO){ asked = null; $('addr').textContent = 'GPS chưa chính xác, đang dò thêm…'; return; }
@@ -200,6 +225,10 @@ $('send').onclick = async () => {
       say('Đang lấy vị trí…');
       const gps = await locate();
       if(gps && gps.accuracy > MAX_SAI_SO) throw {msg:'GPS đang sai số khoảng '+Math.round(gps.accuracy)+' m nên chưa chấm công. Bật "Vị trí chính xác", bật Wi-Fi, ra chỗ thoáng rồi bấm lại.'};
+      if(gps){ // đọc lại lần nữa: hai lần lệch xa nhau thì vị trí chưa ổn định
+        const c = await readOnce();
+        if(c && c.accuracy <= MAX_SAI_SO && metres(c, gps) > 200){ fix = null; throw {msg:'Vị trí đang nhảy '+Math.round(metres(c, gps))+' m. Đợi vài giây rồi bấm lại.'}; }
+      }
       let addr = '';
       if(gps){ say('Đang tìm địa chỉ…');
         addr = await lookup(gps.latitude, gps.longitude); }
